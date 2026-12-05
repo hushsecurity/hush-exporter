@@ -162,16 +162,20 @@ func (p *Poller) readFailures(ctx context.Context) ([]hush.ActivityEvent, error)
 	start := time.Now()
 	first := p.activityRead.IsZero()
 	from := p.activityRead
+	gap := false
 	if first {
 		from = start
 	} else if oldest := start.Add(-activityMaxLookback); from.Before(oldest) {
-		from = oldest
+		from, gap = oldest, true
 	}
 	// The API filters by the second.
 	since := from.Add(-activityOverlap).Truncate(time.Second)
 	events, err := p.api.FailedActivity(ctx, since)
 	if err != nil {
 		return nil, err
+	}
+	if gap {
+		slog.Warn("activity log gap, failures before this time are not counted", "since", since)
 	}
 	if len(events) == hush.ActivityPageSize {
 		slog.Warn("activity log page is full, some failures may be missed")
