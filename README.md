@@ -86,8 +86,8 @@ happens still alerts.
 
 Counts failed events in the access management activity log, by `type`
 (e.g. `access_policy_creds_generated`). Counting starts when the exporter
-does, and a series appears at its first failure. Each poll reads up to 1000
-failures; past that, the count falls short and the exporter logs a warning.
+does, and a series appears at its first failure. For the full history, see
+the activity log in Hush.
 
 ### Exporter
 
