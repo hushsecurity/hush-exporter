@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,9 +18,10 @@ const (
 	sourceCertificates     = "certificates"
 	sourceIdentityKeys     = "identity_keys"
 	sourceAccessManagement = "access_management"
+	sourceAccessActivity   = "access_activity"
 )
 
-var sources = []string{sourceCertificates, sourceIdentityKeys, sourceAccessManagement}
+var sources = []string{sourceCertificates, sourceIdentityKeys, sourceAccessManagement, sourceAccessActivity}
 
 type API interface {
 	ExpiringCertificates(context.Context) ([]hush.Certificate, error)
@@ -29,6 +31,7 @@ type API interface {
 	SecretStores(context.Context) ([]hush.SecretStore, error)
 	SecretStoreStatuses(context.Context, string) ([]hush.SecretStoreStatus, error)
 	Deployments(context.Context) ([]hush.Deployment, error)
+	FailedActivity(context.Context, time.Time) ([]hush.ActivityEvent, error)
 }
 
 type secretStore struct {
@@ -42,6 +45,8 @@ type accessManagement struct {
 	Stores      []secretStore
 }
 
+type failureKey struct{ PolicyID, CredentialID, Type, DeploymentID string }
+
 type pollState struct {
 	up          bool
 	lastSuccess time.Time
@@ -53,6 +58,7 @@ type snapshot struct {
 	identityKeys     []hush.ExpiringIdentityKey
 	accessManagement accessManagement
 	deployments      map[string]string // id to name
+	failures         map[failureKey]float64
 	polls            map[string]pollState
 }
 
@@ -62,6 +68,10 @@ const (
 	statusInterval    = 5 * time.Minute
 	pollTimeout       = 5 * time.Minute
 	deploymentsMaxAge = 24 * time.Hour
+	// Events can reach the activity log late.
+	activityOverlap = 15 * time.Minute
+	// Keeps the query small after an outage.
+	activityMaxLookback = time.Hour
 )
 
 type Poller struct {
@@ -69,6 +79,8 @@ type Poller struct {
 	enabled []string
 
 	deploymentsAt time.Time
+	activityRead  time.Time // zero until the first read
+	activitySeen  map[hush.ActivityEvent]bool
 
 	mu   sync.RWMutex
 	snap snapshot
@@ -90,9 +102,10 @@ func NewPoller(api API, enabled []string) (*Poller, error) {
 	}, nil
 }
 
-// Run keeps the two loops apart, so slow findings never delay status.
+// Run keeps the loops apart, so slow findings never delay status.
 func (p *Poller) Run(ctx context.Context) {
 	go every(ctx, statusInterval, p.pollStatus)
+	go every(ctx, statusInterval, p.pollActivity)
 	every(ctx, findingsInterval, func(ctx context.Context) {
 		p.refreshDeployments(ctx)
 		p.pollFindings(ctx)
@@ -128,6 +141,56 @@ func (p *Poller) pollStatus(ctx context.Context) {
 		poll(p, ctx, sourceAccessManagement, p.readAccessManagement,
 			func(s *snapshot, v accessManagement) { s.accessManagement = v })
 	}
+}
+
+func (p *Poller) pollActivity(ctx context.Context) {
+	if p.on(sourceAccessActivity) {
+		poll(p, ctx, sourceAccessActivity, p.readFailures, func(s *snapshot, events []hush.ActivityEvent) {
+			failures := make(map[failureKey]float64, len(s.failures))
+			maps.Copy(failures, s.failures)
+			for _, e := range events {
+				failures[failureKey{e.PolicyID, e.CredentialID(), e.Type, e.DeploymentID}]++
+			}
+			s.failures = failures
+		})
+	}
+}
+
+// readFailures returns failures not read before, from the last good read on.
+// The first read only marks what is there, so counting starts with the exporter.
+func (p *Poller) readFailures(ctx context.Context) ([]hush.ActivityEvent, error) {
+	start := time.Now()
+	first := p.activityRead.IsZero()
+	from := p.activityRead
+	if first {
+		from = start
+	} else if oldest := start.Add(-activityMaxLookback); from.Before(oldest) {
+		from = oldest
+	}
+	// The API filters by the second.
+	since := from.Add(-activityOverlap).Truncate(time.Second)
+	events, err := p.api.FailedActivity(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) == hush.ActivityPageSize {
+		slog.Warn("activity log page is full, some failures may be missed")
+	}
+	if p.activitySeen == nil {
+		p.activitySeen = map[hush.ActivityEvent]bool{}
+	}
+	var fresh []hush.ActivityEvent
+	for _, e := range events {
+		if !p.activitySeen[e] {
+			p.activitySeen[e] = true
+			if !first {
+				fresh = append(fresh, e)
+			}
+		}
+	}
+	maps.DeleteFunc(p.activitySeen, func(e hush.ActivityEvent, _ bool) bool { return e.EventTime.Before(since) })
+	p.activityRead = start
+	return fresh, nil
 }
 
 // Daily, or sooner for an unknown id; on failure labels carry ids.
@@ -169,6 +232,11 @@ func (p *Poller) unknownDeployment() bool {
 			if _, ok := s.deployments[st.DeploymentID]; !ok {
 				return true
 			}
+		}
+	}
+	for key := range s.failures {
+		if _, ok := s.deployments[key.DeploymentID]; !ok && key.DeploymentID != "" {
+			return true
 		}
 	}
 	return false

@@ -32,6 +32,7 @@ type Collector struct {
 	credentialStatus   *prometheus.Desc
 	credentialRotation *prometheus.Desc
 	secretStoreStatus  *prometheus.Desc
+	activityFailures   *prometheus.Desc
 	up                 *prometheus.Desc
 	lastSuccess        *prometheus.Desc
 }
@@ -86,6 +87,9 @@ func NewCollector(poller *Poller, tagLabels map[string]string) (*Collector, erro
 		secretStoreStatus: desc("hush_secret_store_status",
 			"1 for the secret store's current status on a deployment, 0 for the others.",
 			"secret_store_id", "secret_store", "deployment", "status"),
+		activityFailures: desc("hush_access_activity_failures_total",
+			"Access-management failures in the Hush activity log since the exporter started.",
+			"policy_id", "credential_id", "type", "deployment"),
 		up: desc("hush_exporter_up",
 			"1 if the last poll of the source succeeded.", "source"),
 		lastSuccess: desc("hush_exporter_last_success_timestamp_seconds",
@@ -96,7 +100,8 @@ func NewCollector(poller *Poller, tagLabels map[string]string) (*Collector, erro
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		c.certificateExpiry, c.identityKeyExpiry, c.policyStatus, c.policyRotation,
-		c.credentialStatus, c.credentialRotation, c.secretStoreStatus, c.up, c.lastSuccess,
+		c.credentialStatus, c.credentialRotation, c.secretStoreStatus, c.activityFailures,
+		c.up, c.lastSuccess,
 	} {
 		ch <- d
 	}
@@ -106,13 +111,16 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	s := c.poller.snapshot()
 	// A duplicate series fails the whole scrape.
 	seen := map[string]bool{}
-	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
+	metric := func(d *prometheus.Desc, t prometheus.ValueType, v float64, labels ...string) {
 		key := d.String() + "\xff" + strings.Join(labels, "\xff")
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
+		ch <- prometheus.MustNewConstMetric(d, t, v, labels...)
+	}
+	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
+		metric(d, prometheus.GaugeValue, v, labels...)
 	}
 	deployment := func(id string) string {
 		if name := s.deployments[id]; name != "" {
@@ -170,6 +178,15 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			stateSet(gauge, c.secretStoreStatus, secretStoreStatuses, &status,
 				store.ID, store.Name, deployment(st.DeploymentID))
 		}
+	}
+
+	// Summed by label, as two deployment ids can share a name.
+	failures := map[[4]string]float64{}
+	for key, n := range s.failures {
+		failures[[4]string{key.PolicyID, key.CredentialID, key.Type, deployment(key.DeploymentID)}] += n
+	}
+	for labels, n := range failures {
+		metric(c.activityFailures, prometheus.CounterValue, n, labels[:]...)
 	}
 
 	for _, source := range c.poller.enabled {

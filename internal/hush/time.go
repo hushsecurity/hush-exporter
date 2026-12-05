@@ -18,7 +18,7 @@ func (t *Time) UnmarshalJSON(data []byte) error {
 	}
 	for _, layout := range timeLayouts {
 		if parsed, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-			t.Time = parsed
+			t.Time = parsed.UTC()
 			return nil
 		}
 	}

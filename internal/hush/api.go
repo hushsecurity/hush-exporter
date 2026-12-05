@@ -172,3 +172,48 @@ type Deployment struct {
 func (c *Client) Deployments(ctx context.Context) ([]Deployment, error) {
 	return getAll[Deployment](ctx, c, "/v1/deployments")
 }
+
+// ActivityPageSize is the API's maximum; the log has no next page.
+const ActivityPageSize = 1000
+
+type ActivityEvent struct {
+	EventTime    Time   `json:"event_time"`
+	DeploymentID string `json:"deployment_id"`
+	Type         string `json:"type"`
+	PolicyID     string `json:"policy_id"`
+	CredsID      string `json:"creds_id"`
+	RootACRID    string `json:"root_acr_id"`
+	CredsVersion int    `json:"creds_version"`
+	WorkloadID   string `json:"workload_id"`
+	PodName      string `json:"pod_name"`
+	ContainerID  string `json:"container_id"`
+	Node         string `json:"node"`
+}
+
+// CredentialID picks the credential as midgard's activity filter does.
+func (e ActivityEvent) CredentialID() string {
+	if e.RootACRID != "" {
+		return e.RootACRID
+	}
+	return e.CredsID
+}
+
+// FailedActivity lists access-management failures since a time, newest first.
+func (c *Client) FailedActivity(ctx context.Context, since time.Time) ([]ActivityEvent, error) {
+	body := map[string]any{
+		"filters": []filter{
+			{Name: "status", Op: "eq", Values: []string{"fail"}},
+			{Name: "event_time", Op: "gte", Values: []string{since.UTC().Format(time.DateTime)}},
+		},
+		"page_size": ActivityPageSize,
+		// The API's minimum; since narrows it further.
+		"days_back": 1,
+	}
+	var resp struct {
+		Items []ActivityEvent `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/access_policies/activity", body, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Items, nil
+}

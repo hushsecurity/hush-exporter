@@ -170,3 +170,38 @@ func TestIdentityKeysAreCached(t *testing.T) {
 	}
 
 }
+
+func TestFailedActivity(t *testing.T) {
+	var body struct {
+		Filters  []filter `json:"filters"`
+		PageSize int      `json:"page_size"`
+		DaysBack int      `json:"days_back"`
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":300}`))
+	})
+	mux.HandleFunc("POST /v1/access_policies/activity", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"total":1,"items":[{"event_time":"2026-12-05 10:00:00","type":"access_policy_creds_generated",
+			"status":"fail","policy_id":"apl_1","creds_id":"apl_1","root_acr_id":"acr_1","deployment_id":"dep_1",
+			"pod_name":"api-7f9c","container_id":"c1"}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	since := time.Date(2026, 12, 5, 9, 45, 0, 0, time.UTC)
+	events, err := NewClient(srv.URL, "key", "secret").FailedActivity(context.Background(), since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].PolicyID != "apl_1" || events[0].CredentialID() != "acr_1" ||
+		events[0].PodName != "api-7f9c" || events[0].ContainerID != "c1" {
+		t.Fatalf("events = %+v", events)
+	}
+	f := body.Filters
+	if body.PageSize != ActivityPageSize || body.DaysBack != 1 || len(f) != 2 || f[0].Values[0] != "fail" ||
+		f[1].Name != "event_time" || f[1].Op != "gte" || f[1].Values[0] != "2026-12-05 09:45:00" {
+		t.Errorf("request = %+v", body)
+	}
+}
