@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/hushsecurity/hush-exporter/internal/hush"
 )
@@ -12,6 +13,9 @@ type fakeAPI struct {
 	calls           map[string]int
 	certErr         error
 	certDeployments []string
+	activity        []hush.ActivityEvent
+	activityErr     error
+	activitySince   time.Time
 }
 
 func (f *fakeAPI) call(name string) { f.calls[name]++ }
@@ -47,6 +51,11 @@ func (f *fakeAPI) SecretStoreStatuses(context.Context, string) ([]hush.SecretSto
 func (f *fakeAPI) Deployments(context.Context) ([]hush.Deployment, error) {
 	f.call("deployments")
 	return []hush.Deployment{{ID: "dep_1", Name: "prod"}}, nil
+}
+
+func (f *fakeAPI) FailedActivity(_ context.Context, since time.Time) ([]hush.ActivityEvent, error) {
+	f.activitySince = since
+	return f.activity, f.activityErr
 }
 
 func TestUnknownSource(t *testing.T) {
@@ -104,5 +113,49 @@ func TestDeploymentNamesAreCached(t *testing.T) {
 	p.refreshDeployments(ctx)
 	if api.calls["deployments"] != 2 {
 		t.Errorf("deployment fetches = %d, want 2", api.calls["deployments"])
+	}
+}
+
+func TestFailuresAreCountedOnce(t *testing.T) {
+	ev := func(pod string) hush.ActivityEvent {
+		return hush.ActivityEvent{EventTime: hush.Time{Time: time.Now().UTC().Truncate(time.Second)},
+			Type: "access_policy_creds_generated", PolicyID: "apl_1", DeploymentID: "dep_1", PodName: pod}
+	}
+	old, a, b := ev("p0"), ev("p1"), ev("p2")
+	api := &fakeAPI{calls: map[string]int{}, activity: []hush.ActivityEvent{old}}
+	p, _ := NewPoller(api, nil)
+	ctx := context.Background()
+
+	p.pollActivity(ctx) // only marks what is there
+	for _, page := range [][]hush.ActivityEvent{{a, b, old}, {}, {a, b, old}} {
+		api.activity = page
+		p.pollActivity(ctx)
+	}
+	api.activityErr = errors.New("down")
+	p.pollActivity(ctx)
+
+	s := p.snapshot()
+	key := failureKey{PolicyID: "apl_1", Type: "access_policy_creds_generated", DeploymentID: "dep_1"}
+	if len(s.failures) != 1 || s.failures[key] != 2 {
+		t.Errorf("failures = %v, want 2 for %v", s.failures, key)
+	}
+	if s.polls[sourceAccessActivity].up {
+		t.Error("activity source up after a failed poll")
+	}
+}
+
+func TestActivityReadsFromLastGoodRead(t *testing.T) {
+	api := &fakeAPI{calls: map[string]int{}}
+	p, _ := NewPoller(api, nil)
+	ctx := context.Background()
+	p.pollActivity(ctx)
+	read := p.activityRead
+
+	api.activityErr = errors.New("down")
+	p.pollActivity(ctx)
+	api.activityErr = nil
+	p.pollActivity(ctx)
+	if want := read.Add(-activityOverlap).Truncate(time.Second); !api.activitySince.Equal(want) {
+		t.Errorf("since = %v, want %v", api.activitySince, want)
 	}
 }

@@ -14,6 +14,7 @@ that reads it, to collect.
 - Certificates about to expire, or expired
 - Identity keys about to expire: Azure app secrets, GCP service account keys
 - Access management: policy and credential status, last rotation
+- Access management failures, from the Hush activity log
 - Secret store health, per deployment
 
 ## How it works
@@ -22,7 +23,7 @@ The exporter reads the Hush API in the background and keeps the results in
 memory. A scrape is served from that cache and never calls Hush, so scrape as
 often as you like.
 
-- Access management status: every 5 minutes
+- Access management status and activity log: every 5 minutes
 - Expiring certificates and identity keys: every hour
 - A key's expiry and deployment names: fetched once, then daily
 
@@ -31,8 +32,8 @@ same data.
 
 ## Metrics
 
-All metrics are gauges. Times are Unix timestamps in seconds; alert on them
-against `time()`.
+All metrics but the failure counter are gauges. Times are Unix timestamps in
+seconds; alert on them against `time()`.
 
 ### Expiry
 
@@ -77,6 +78,17 @@ Rotation metrics are exported only where Hush rotates:
 Until the first rotation they carry the creation time, so a rotation that never
 happens still alerts.
 
+### Access management failures
+
+| Metric | Labels |
+|---|---|
+| `hush_access_activity_failures_total` | `policy_id`, `credential_id`, `type`, `deployment` |
+
+Counts failed events in the access management activity log, by `type`
+(e.g. `access_policy_creds_generated`). Counting starts when the exporter
+does, and a series appears at its first failure. Each poll reads up to 1000
+failures; past that, the count falls short and the exporter logs a warning.
+
 ### Exporter
 
 | Metric | Labels | Meaning |
@@ -84,7 +96,8 @@ happens still alerts.
 | `hush_exporter_up` | `source` | `1` if the last poll of `source` succeeded |
 | `hush_exporter_last_success_timestamp_seconds` | `source` | When `source` was last read |
 
-`source` is `certificates`, `identity_keys` or `access_management`.
+`source` is `certificates`, `identity_keys`, `access_management` or
+`access_activity`.
 
 ### Example alerts
 
@@ -95,6 +108,11 @@ happens still alerts.
   expr: time() - hush_access_policy_last_rotation_timestamp_seconds > 8 * 86400
 - alert: HushPolicyError
   expr: hush_access_policy_status{status="error"} == 1
+- alert: HushAccessFailure
+  # The second half catches a series' first failure, which increase() misses.
+  expr: |
+    increase(hush_access_activity_failures_total[15m]) > 0
+    or (hush_access_activity_failures_total unless hush_access_activity_failures_total offset 15m)
 - alert: HushExporterDown
   expr: hush_exporter_up == 0
 ```
@@ -136,7 +154,7 @@ scrape_configs:
 | `HUSH_API_KEY_ID` | | API key id |
 | `HUSH_API_KEY_SECRET` | | API key secret |
 | `HUSH_REALM` | `US` | Your Hush region: `US` or `EU` |
-| `HUSH_SOURCES` | all | Comma-separated: `certificates`, `identity_keys`, `access_management` |
+| `HUSH_SOURCES` | all | Comma-separated: `certificates`, `identity_keys`, `access_management`, `access_activity` |
 | `HUSH_LISTEN_ADDRESS` | `:10057` | Where to serve metrics |
 | `HUSH_BASE_URL` | | Overrides `HUSH_REALM` with an API URL |
 | `HUSH_CONFIG_FILE` | | YAML with `tag_labels` |
@@ -160,6 +178,7 @@ With `HUSH_SOURCES`, fewer will do:
 | `certificates` | `analytics:read` |
 | `identity_keys` | `analytics:read` |
 | `access_management` | `access_policies:read`, `deployments:read` |
+| `access_activity` | `access_policies:read`, `deployments:read` |
 
 Without `deployments:read`, `deployment` labels show ids instead of names.
 
@@ -176,5 +195,6 @@ rotating.
 | Expiring identity keys | `POST /v1/findings/identities`, and `POST /v1/findings/issue/evidence/identity_key` once per newly flagged identity |
 | Policies | `GET /v1/access_policies` |
 | Credentials | `GET /v1/access_credentials` |
+| Access management failures | `POST /v1/access_policies/activity` |
 | Deployment names | `GET /v1/deployments` |
 | Secret stores | `GET /v1/secret_stores`, then `GET /v1/secret_stores/{id}/deployment_statuses` |

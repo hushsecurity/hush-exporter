@@ -99,6 +99,26 @@ hush_access_credential_last_rotation_timestamp_seconds{credential="mq",credentia
 	}
 }
 
+func TestActivityFailures(t *testing.T) {
+	c := collector(snapshot{
+		failures: map[failureKey]float64{
+			{PolicyID: "apl_1", CredentialID: "acr_1", Type: "access_policy_creds_generated", DeploymentID: "dep_1"}: 2,
+			{PolicyID: "apl_1", CredentialID: "acr_1", Type: "access_policy_creds_generated", DeploymentID: "dep_2"}: 1,
+		},
+		deployments: map[string]string{"dep_1": "prod-eu", "dep_2": "prod-eu"},
+		polls:       map[string]pollState{},
+	}, nil)
+
+	want := `
+# HELP hush_access_activity_failures_total Access-management failures in the Hush activity log since the exporter started.
+# TYPE hush_access_activity_failures_total counter
+hush_access_activity_failures_total{credential_id="acr_1",deployment="prod-eu",policy_id="apl_1",type="access_policy_creds_generated"} 3
+`
+	if err := testutil.CollectAndCompare(c, strings.NewReader(want), "hush_access_activity_failures_total"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestExporterHealth(t *testing.T) {
 	c := collector(snapshot{polls: map[string]pollState{
 		sourceCertificates: {up: true, lastSuccess: now.Add(-5 * time.Minute)},
@@ -108,6 +128,7 @@ func TestExporterHealth(t *testing.T) {
 	want := `
 # HELP hush_exporter_up 1 if the last poll of the source succeeded.
 # TYPE hush_exporter_up gauge
+hush_exporter_up{source="access_activity"} 0
 hush_exporter_up{source="access_management"} 0
 hush_exporter_up{source="certificates"} 1
 hush_exporter_up{source="identity_keys"} 0
