@@ -21,9 +21,11 @@ var (
 )
 
 type Collector struct {
-	poller    *Poller
-	tagLabels map[string]string
-	tagNames  []string
+	poller          *Poller
+	tagLabels       map[string]string
+	tagNames        []string
+	accessTagLabels map[string]string
+	accessTagNames  []string
 
 	certificateExpiry  *prometheus.Desc
 	identityKeyExpiry  *prometheus.Desc
@@ -41,30 +43,31 @@ var (
 	labelName         = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	certificateLabels = []string{"nhi_id", "subject_cn", "issuer", "deployment"}
 	identityKeyLabels = []string{"nhi_id", "identity", "identity_type", "key", "key_id"}
+	policyLabels      = []string{"policy_id", "policy", "credential_type", "deployment", "status"}
+	credentialLabels  = []string{"credential_id", "credential", "credential_type", "status"}
 )
 
-func NewCollector(poller *Poller, tagLabels map[string]string) (*Collector, error) {
-	tagNames := make([]string, 0, len(tagLabels))
-	for name, prefix := range tagLabels {
-		switch {
-		case !labelName.MatchString(name) || strings.HasPrefix(name, "__"):
-			return nil, fmt.Errorf("tag_labels: %q is not a label name", name)
-		case slices.Contains(certificateLabels, name) || slices.Contains(identityKeyLabels, name):
-			return nil, fmt.Errorf("tag_labels: %s is a reserved label", name)
-		case prefix == "":
-			return nil, fmt.Errorf("tag_labels: %s needs a prefix", name)
-		}
-		tagNames = append(tagNames, name)
+// NewCollector maps tag_labels to tag prefixes and access_tag_labels to tag keys.
+func NewCollector(poller *Poller, tagLabels, accessTagLabels map[string]string) (*Collector, error) {
+	tagNames, err := labelNames("tag_labels", "prefix", tagLabels, certificateLabels, identityKeyLabels)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(tagNames)
+	accessTagNames, err := labelNames("access_tag_labels", "tag key", accessTagLabels, policyLabels, credentialLabels)
+	if err != nil {
+		return nil, err
+	}
 	desc := func(name, help string, labels ...string) *prometheus.Desc {
 		return prometheus.NewDesc(name, help, labels, nil)
 	}
 	tagged := func(labels []string) []string { return append(slices.Clone(labels), tagNames...) }
+	accessTagged := func(labels ...string) []string { return append(labels, accessTagNames...) }
 	return &Collector{
-		poller:    poller,
-		tagLabels: tagLabels,
-		tagNames:  tagNames,
+		poller:          poller,
+		tagLabels:       tagLabels,
+		tagNames:        tagNames,
+		accessTagLabels: accessTagLabels,
+		accessTagNames:  accessTagNames,
 
 		certificateExpiry: desc("hush_certificate_expiration_timestamp_seconds",
 			"When a certificate with an open Hush expiry issue expires.",
@@ -74,16 +77,16 @@ func NewCollector(poller *Poller, tagLabels map[string]string) (*Collector, erro
 			tagged(identityKeyLabels)...),
 		policyStatus: desc("hush_access_policy_status",
 			"1 for the access policy's current status, 0 for the others.",
-			"policy_id", "policy", "credential_type", "deployment", "status"),
+			append(accessTagged("policy_id", "policy", "credential_type", "deployment"), "status")...),
 		policyRotation: desc("hush_access_policy_last_rotation_timestamp_seconds",
 			"When the access policy's dynamic credential last rotated, or the policy was created if it never did.",
-			"policy_id", "policy", "credential_type", "deployment"),
+			accessTagged("policy_id", "policy", "credential_type", "deployment")...),
 		credentialStatus: desc("hush_access_credential_status",
 			"1 for the access credential's current status, 0 for the others.",
-			"credential_id", "credential", "credential_type", "status"),
+			append(accessTagged("credential_id", "credential", "credential_type"), "status")...),
 		credentialRotation: desc("hush_access_credential_last_rotation_timestamp_seconds",
 			"When an auto-rotated access credential's root last rotated, or it was created if it never did.",
-			"credential_id", "credential", "credential_type"),
+			accessTagged("credential_id", "credential", "credential_type")...),
 		secretStoreStatus: desc("hush_secret_store_status",
 			"1 for the secret store's current status on a deployment, 0 for the others.",
 			"secret_store_id", "secret_store", "deployment", "status"),
@@ -153,11 +156,10 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	dynamic := map[string]bool{}
 	for _, cred := range am.Credentials {
 		dynamic[cred.ID] = cred.Kind == "dynamic"
-		stateSet(gauge, c.credentialStatus, credentialStatuses, cred.Status,
-			cred.ID, cred.Name, cred.Type)
+		labels := c.withAccessTags(cred.Tags, cred.ID, cred.Name, cred.Type)
+		stateSet(gauge, c.credentialStatus, credentialStatuses, cred.Status, labels...)
 		if cred.AutoRotateRoot {
-			gauge(c.credentialRotation, rotated(cred.RotatedAt, cred.CreatedAt),
-				cred.ID, cred.Name, cred.Type)
+			gauge(c.credentialRotation, rotated(cred.RotatedAt, cred.CreatedAt), labels...)
 		}
 	}
 	for _, apl := range am.Policies {
@@ -165,11 +167,10 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		if len(apl.DeploymentIDs) > 0 { // at most one
 			dep = deployment(apl.DeploymentIDs[0])
 		}
-		stateSet(gauge, c.policyStatus, policyStatuses, apl.Status,
-			apl.ID, apl.Name, apl.CredentialType, dep)
+		labels := c.withAccessTags(apl.Tags, apl.ID, apl.Name, apl.CredentialType, dep)
+		stateSet(gauge, c.policyStatus, policyStatuses, apl.Status, labels...)
 		if rotates(apl, dynamic[apl.AccessCredentialID]) {
-			gauge(c.policyRotation, rotated(apl.RotatedAt, apl.CreatedAt),
-				apl.ID, apl.Name, apl.CredentialType, dep)
+			gauge(c.policyRotation, rotated(apl.RotatedAt, apl.CreatedAt), labels...)
 		}
 	}
 	for _, store := range am.Stores {
@@ -236,6 +237,39 @@ func (c *Collector) withTags(tags []hush.Tag, labels ...string) []string {
 		for _, tag := range tags {
 			if v, ok := strings.CutPrefix(tag.Name, prefix); ok {
 				value = v
+				break
+			}
+		}
+		labels = append(labels, value)
+	}
+	return labels
+}
+
+func labelNames(field, what string, labels map[string]string, reserved ...[]string) ([]string, error) {
+	names := make([]string, 0, len(labels))
+	for name, match := range labels {
+		switch {
+		case !labelName.MatchString(name) || strings.HasPrefix(name, "__"):
+			return nil, fmt.Errorf("%s: %q is not a label name", field, name)
+		case slices.ContainsFunc(reserved, func(r []string) bool { return slices.Contains(r, name) }):
+			return nil, fmt.Errorf("%s: %s is a reserved label", field, name)
+		case match == "":
+			return nil, fmt.Errorf("%s: %s needs a %s", field, name, what)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// withAccessTags appends, per access_tag_labels label, the value of the tag
+// with that key, or "" when the object has none.
+func (c *Collector) withAccessTags(tags []hush.AccessTag, labels ...string) []string {
+	for _, name := range c.accessTagNames {
+		value := ""
+		for _, tag := range tags {
+			if tag.Key == c.accessTagLabels[name] {
+				value = tag.Value
 				break
 			}
 		}

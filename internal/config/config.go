@@ -26,7 +26,8 @@ type Config struct {
 
 // File is HUSH_CONFIG_FILE.
 type File struct {
-	TagLabels map[string]string `yaml:"tag_labels"`
+	TagLabels       map[string]string `yaml:"tag_labels"`
+	AccessTagLabels map[string]string `yaml:"access_tag_labels"`
 }
 
 func Load() (Config, error) {
