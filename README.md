@@ -130,6 +130,27 @@ tag_labels:
 An item tagged `team:payments` then carries `team="payments"`. An item without
 a matching tag carries `team=""`.
 
+`tag_labels` covers certificates and identity keys. Access policies and
+credentials carry their own tags, key/value pairs such as `owner: payments`;
+map a label to a tag key with `access_tag_labels`:
+
+```yaml
+access_tag_labels:
+  team: owner
+  squad: team.name
+```
+
+`hush_access_policy_status`, `hush_access_policy_last_rotation_timestamp_seconds`,
+`hush_access_credential_status` and
+`hush_access_credential_last_rotation_timestamp_seconds` then carry `team` and
+`squad`, set to the value of the tag whose key is exactly `owner` or
+`team.name`, or `""` when the object has no such tag. A label name may appear
+in both maps.
+
+`hush_secret_store_status` and `hush_access_activity_failures_total` carry no
+tag labels. To route failures, join on the policy:
+`hush_access_activity_failures_total * on(policy_id) group_left(team) group by (policy_id, team) (hush_access_policy_status)`.
+
 ## Running
 
 ```sh
@@ -157,7 +178,7 @@ scrape_configs:
 | `HUSH_SOURCES` | all | Comma-separated: `certificates`, `identity_keys`, `access_management`, `access_activity` |
 | `HUSH_LISTEN_ADDRESS` | `:10057` | Where to serve metrics |
 | `HUSH_BASE_URL` | | Overrides `HUSH_REALM` with an API URL |
-| `HUSH_CONFIG_FILE` | | YAML with `tag_labels` |
+| `HUSH_CONFIG_FILE` | | YAML with `tag_labels` and `access_tag_labels` |
 
 The key and realm work as in the Hush Terraform provider.
 

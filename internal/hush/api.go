@@ -112,14 +112,21 @@ func (c *Client) identityKeys(ctx context.Context, fp string) ([]IdentityKey, er
 }
 
 type AccessPolicy struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	AccessCredentialID string   `json:"access_credential_id"`
-	DeploymentIDs      []string `json:"deployment_ids"`
-	CredentialType     string   `json:"access_credential_type"`
-	Status             *string  `json:"status"`
-	CreatedAt          Time     `json:"created_at"`
-	RotatedAt          *Time    `json:"rotated_at"`
+	ID                 string      `json:"id"`
+	Name               string      `json:"name"`
+	AccessCredentialID string      `json:"access_credential_id"`
+	DeploymentIDs      []string    `json:"deployment_ids"`
+	CredentialType     string      `json:"access_credential_type"`
+	Status             *string     `json:"status"`
+	CreatedAt          Time        `json:"created_at"`
+	RotatedAt          *Time       `json:"rotated_at"`
+	Tags               []AccessTag `json:"tags"`
+}
+
+// AccessTag is a tag on an access policy or credential, unlike Tag on findings.
+type AccessTag struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 func (c *Client) AccessPolicies(ctx context.Context) ([]AccessPolicy, error) {
@@ -127,14 +134,15 @@ func (c *Client) AccessPolicies(ctx context.Context) ([]AccessPolicy, error) {
 }
 
 type AccessCredential struct {
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	Type           string  `json:"type"`
-	Kind           string  `json:"kind"`
-	Status         *string `json:"status"`
-	AutoRotateRoot bool    `json:"auto_rotate_root"`
-	CreatedAt      Time    `json:"created_at"`
-	RotatedAt      *Time   `json:"rotated_at"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Type           string      `json:"type"`
+	Kind           string      `json:"kind"`
+	Status         *string     `json:"status"`
+	AutoRotateRoot bool        `json:"auto_rotate_root"`
+	CreatedAt      Time        `json:"created_at"`
+	RotatedAt      *Time       `json:"rotated_at"`
+	Tags           []AccessTag `json:"tags"`
 }
 
 func (c *Client) AccessCredentials(ctx context.Context) ([]AccessCredential, error) {

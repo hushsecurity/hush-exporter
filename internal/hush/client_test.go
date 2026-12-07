@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -27,7 +28,7 @@ func TestTokenAndPagination(t *testing.T) {
 			return
 		}
 		if r.URL.Query().Get("cursor") == "" {
-			_, _ = w.Write([]byte(`{"items":[{"id":"apl_1","created_at":"2026-10-01T10:00:00","rotated_at":null}],"next_page":"c2"}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"apl_1","created_at":"2026-10-01T10:00:00","rotated_at":null,"tags":[{"key":"owner","value":"payments"},{"key":"pci","value":""}]}],"next_page":"c2"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"items":[{"id":"apl_2","created_at":"2026-10-01T10:00:00","rotated_at":"2026-10-02T11:00:00.123000"}],"next_page":null}`))
@@ -41,6 +42,10 @@ func TestTokenAndPagination(t *testing.T) {
 	}
 	if len(policies) != 2 || policies[0].ID != "apl_1" || policies[1].ID != "apl_2" {
 		t.Fatalf("policies = %+v", policies)
+	}
+	wantTags := []AccessTag{{Key: "owner", Value: "payments"}, {Key: "pci"}}
+	if !slices.Equal(policies[0].Tags, wantTags) || policies[1].Tags != nil {
+		t.Errorf("tags = %+v, %+v", policies[0].Tags, policies[1].Tags)
 	}
 	if policies[0].RotatedAt != nil {
 		t.Errorf("rotated_at null read as %v", policies[0].RotatedAt)

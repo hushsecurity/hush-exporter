@@ -44,7 +44,7 @@ func run() error {
 		return err
 	}
 
-	collector, err := exporter.NewCollector(poller, cfg.File.TagLabels)
+	collector, err := exporter.NewCollector(poller, cfg.File.TagLabels, cfg.File.AccessTagLabels)
 	if err != nil {
 		return err
 	}
